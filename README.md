@@ -82,3 +82,13 @@ git push -u origin main
 ```
 
 Inspect staged files before pushing; exclude any sensitive data, credentials and model weights.
+
+## V2 upgrade (0.2.0)
+
+Install `python -m pip install -r requirements-v2.txt`. Optional FAISS acceleration: `python -m pip install -r requirements-faiss.txt`. Exact NumPy cosine ranking is used if FAISS is not installed. The model selector offers Gemma 3, Qwen VL, DeepSeek R1, Llama 3.2 and optional Kimi K2.6. Local models must be installed in Ollama; model catalog does not probe availability. Use `ollama list` to verify them. Vision uploads are accepted only by vision-capable routes. The default remains Gemma with keyword retrieval.
+
+For Kimi, create `.env` from `.env.example` only if no `.env` already exists, then set `MOONSHOT_API_KEY` locally and restart. The API sends the current question, any image, conversation history and retrieved reference notes to Moonshot AI when the user explicitly consents. It can incur costs. Use only synthetic or properly de-identified data; there is no automatic de-identification. Switching to Kimi clears local browser conversation context. PDF upload is restricted to local models; do not copy private PDF content into cloud prompts. Cloud errors do not silently fall back to a different provider.
+
+Semantic mode calls local Ollama `/api/embed` with `nomic-embed-text:latest`. PDF extraction supports text-based unencrypted PDFs up to 10 MB, 50 pages and 150 chunks. An attached PDF replaces the reference corpus for that request; page labels are provided. Reattach the document for later retrieval. Indexes are rebuilt in memory for each request; no OCR or permanent vector index. Treat retrieved text as untrusted and verify it; retrieved references are not evidence of a diagnosis. Semantic ranking and safety rules are not clinically validated. Use only trusted sample PDFs. Do not expose this prototype to a network.
+
+Test with `python -m pytest -q`, then run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000`. Use the model and retrieval dropdowns. Live Kimi, Ollama embeddings, FAISS, browser voice and medical accuracy require separate verification. MedGemma, custom PyTorch models, OCR, persistent RAG, Docker and MLflow are not included in this increment.

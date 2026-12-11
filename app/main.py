@@ -7,13 +7,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
-from . import llm, voice
+from . import llm, voice, router, semantic
 from .retrieval import retrieve
 from .safety import emergency_flag, EMERGENCY, DISCLAIMER
 from .vision import prepare_image, MAX_IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
-app = FastAPI(title='MediVision AI', version='0.1.0', docs_url='/docs')
+app = FastAPI(title='MediVision AI', version='0.2.0', docs_url='/docs')
 
 @app.middleware('http')
 async def local_only(request: Request, call_next):
@@ -35,13 +35,17 @@ class Turn(BaseModel):
 
 @app.get('/api/health')
 def health():
-    return {'status':'ok','model':llm.MODEL,'mode':'educational','storage':'session only'}
+    return {'status':'ok','model':llm.MODEL,'mode':'educational','storage':'session only','version':'0.2.0','cloud_configured':router.cloud_ready()}
 
 def sources(notes):
     return [{'title':n['title'],'url':n['url']} for n in notes]
 
+@app.get('/api/models')
+def models():
+    return router.catalog()
+
 @app.post('/api/chat')
-async def chat(message: str = Form(...), history: str = Form('[]'), image: UploadFile | None = File(None)):
+async def chat(message: str = Form(...), history: str = Form('[]'), image: UploadFile | None = File(None), pdf: UploadFile | None = File(None), model: str = Form('gemma'), rag: Literal['keyword','semantic'] = Form('keyword'), cloud_consent: bool = Form(False)):
     message = message.strip()
     if not message or len(message)>4000 or len(history)>50000:
         raise HTTPException(422,'Enter a question of 1–4000 characters.')
@@ -54,6 +58,17 @@ async def chat(message: str = Form(...), history: str = Form('[]'), image: Uploa
         raise HTTPException(422,'Invalid conversation history.')
     if emergency_flag(message):
         return {'answer':EMERGENCY,'emergency':True,'sources':sources(retrieve('emergency')),'disclaimer':DISCLAIMER}
+    if model not in router.MODELS:
+        raise HTTPException(422,'Unknown model.')
+    if model == 'kimi':
+        if not cloud_consent:
+            raise HTTPException(403,'Explicit cloud consent is required.')
+        if pdf is not None:
+            raise HTTPException(422,'PDF retrieval is local-only. Select a local model.')
+        if not router.cloud_ready():
+            raise HTTPException(503,'Configure MOONSHOT_API_KEY in .env first.')
+    if image is not None and not router.MODELS[model][2]:
+        raise HTTPException(422,'Select a vision-capable model.')
     data = None
     if image is not None:
         try:
@@ -62,12 +77,28 @@ async def chat(message: str = Form(...), history: str = Form('[]'), image: Uploa
             raise HTTPException(422,str(exc))
         finally:
             await image.close()
-    notes = retrieve(message + ' ' + ' '.join(t['content'] for t in turns[-2:] if t['role']=='user'))
+    query = message + ' ' + ' '.join(t['content'] for t in turns[-2:] if t['role']=='user')
+    uploaded=[]
+    if pdf is not None:
+        try:
+            uploaded=await run_in_threadpool(semantic.pdf_notes,await pdf.read(semantic.MAX_PDF+1))
+        except ValueError as exc:
+            raise HTTPException(422,str(exc))
+        finally:
+            await pdf.close()
+    method='keyword'
+    if rag=='semantic' or uploaded:
+        try:
+            notes,method=await run_in_threadpool(semantic.retrieve_semantic,query,uploaded)
+        except Exception:
+            raise HTTPException(503,'Semantic retrieval failed. Start Ollama and check nomic-embed-text.')
+    else:
+        notes=retrieve(query)
     try:
-        answer = await run_in_threadpool(llm.generate,message,turns,notes,data)
+        answer=await run_in_threadpool(router.generate,model,message,turns,notes,data)
     except Exception:
-        raise HTTPException(503,'Local model unavailable or failed. Start Ollama and pull the configured model.')
-    return {'answer':answer,'emergency':False,'sources':sources(notes),'disclaimer':DISCLAIMER}
+        raise HTTPException(503,'Selected model unavailable or failed. Check its local installation or cloud configuration.')
+    return {'answer':answer,'emergency':False,'sources':sources(notes),'disclaimer':DISCLAIMER,'model':model,'retrieval':method}
 
 @app.post('/api/transcribe')
 async def transcription(audio: UploadFile = File(...), language: Literal['auto','en','hi'] = Form('auto')):

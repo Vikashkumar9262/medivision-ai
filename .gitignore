@@ -8,3 +8,7 @@ __pycache__/
 *.mp3
 uploads/
 models/
+*.pdf
+*.zip
+.env.*
+!.env.example

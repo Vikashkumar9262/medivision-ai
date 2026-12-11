@@ -1,0 +1,4 @@
+-r requirements-voice.txt
+python-dotenv>=1,<2
+pypdf>=5,<8
+numpy>=1.26,<3
