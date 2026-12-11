@@ -10,7 +10,7 @@ client=TestClient(app)
 def test_catalog_no_key(monkeypatch):
     monkeypatch.setenv('MOONSHOT_API_KEY','your_api_key_here')
     result=client.get('/api/models').json()
-    assert len(result)==5 and not next(x for x in result if x['id']=='kimi')['configured']
+    assert len(result)==len(router.MODELS) and not next(x for x in result if x['id']=='kimi')['configured']
     assert 'your_api_key_here' not in str(result)
 
 def test_unknown_model():

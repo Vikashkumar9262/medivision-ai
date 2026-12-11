@@ -1,0 +1,5 @@
+-r requirements-v2.txt
+pytesseract>=0.3.13,<1
+pypdfium2>=4,<6
+
+fonttools>=4

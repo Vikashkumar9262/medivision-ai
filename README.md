@@ -92,3 +92,24 @@ For Kimi, create `.env` from `.env.example` only if no `.env` already exists, th
 Semantic mode calls local Ollama `/api/embed` with `nomic-embed-text:latest`. PDF extraction supports text-based unencrypted PDFs up to 10 MB, 50 pages and 150 chunks. An attached PDF replaces the reference corpus for that request; page labels are provided. Reattach the document for later retrieval. Indexes are rebuilt in memory for each request; no OCR or permanent vector index. Treat retrieved text as untrusted and verify it; retrieved references are not evidence of a diagnosis. Semantic ranking and safety rules are not clinically validated. Use only trusted sample PDFs. Do not expose this prototype to a network.
 
 Test with `python -m pytest -q`, then run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000`. Use the model and retrieval dropdowns. Live Kimi, Ollama embeddings, FAISS, browser voice and medical accuracy require separate verification. MedGemma, custom PyTorch models, OCR, persistent RAG, Docker and MLflow are not included in this increment.
+
+## V3: persistent local library (0.3.0)
+
+Install `python -m pip install -r requirements-v3.txt` and optionally `requirements-faiss.txt`.
+Tesseract must be available on PATH or set `TESSERACT_CMD` in `.env`. Only public or synthetic PDFs should be used. The local library stores unencrypted extracted text, names, page numbers and embeddings under `data/library/` (excluded from Git). No raw PDF is copied into the library. Delete removes database records, not forensic traces or backups; this is not a secure patient record system.
+
+With Ollama running, stop the chat server or leave it idle while indexing. Run:
+
+```powershell
+python -m app.library ingest "D:\Books\sample.pdf"
+python -m app.library list
+python -m app.library search "What is tuberculosis?"
+```
+
+Re-run `ingest` with the identical file and the same OCR options after interruption. Completed pages are committed atomically; completed PDFs are deduplicated by SHA-256. `empty_pages` reports pages with no usable text. The PDF limit is 250 MiB and 2,000 pages; the global library limit is 100,000 chunks. These are enforced input caps, not benchmarked performance guarantees. OCR runs only on pages with fewer than 30 extracted characters, not on embedded images in text-heavy pages. For mostly scanned documents use OCR and check actual page quality. `--no-ocr` disables OCR; do not change options when resuming unless deleting and re-indexing. Avoid editing the file while ingestion is running. This parser is intended for trusted local PDFs only.
+
+Use `python -m app.library delete DOCUMENT_ID` to remove a document's records. Then launch Uvicorn as in V2 and select **Persistent library (local only)** in the knowledge selector. Do not also attach a temporary PDF. Kimi cannot directly use this library; avoid copying any sensitive text into cloud prompts. The library persists vectors in SQLite and searches 512-vector blocks using FAISS when installed, otherwise NumPy. FTS5 BM25 and cosine ranks are fused. No persistent FAISS binary index, clinical evaluation, relevance threshold, chapter summaries or neural reranker is included. Retrieved passages are not verified clinical evidence. Chat history remains session-only.
+
+Optional MedGemma: if a compatible vision-capable MedGemma model has already been installed and tested in Ollama, set `MEDGEMMA_OLLAMA_MODEL` to its exact `ollama list` name and restart the server. This exposes it in the selector; the alias does not download a model or guarantee hardware compatibility. The normal medical safety restrictions still apply. Model keep-alive is reduced to limit memory use; use one inference/indexing workload at a time. Windows GPU memory and real 2,000-page ingestion have not been benchmarked here.
+
+Test with `python -m pytest -q`. The V3 tests include mocked embeddings/LLM, SQLite resume/deletion, and actual OCR on a synthetic scanned page when Tesseract is available. FAISS is optional; the test environment used NumPy fallback. Existing V2 integration tests remain.

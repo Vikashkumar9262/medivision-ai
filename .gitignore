@@ -12,3 +12,8 @@ models/
 *.zip
 .env.*
 !.env.example
+
+data/library/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

@@ -7,13 +7,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
-from . import llm, voice, router, semantic
+from . import llm, voice, router, semantic, library
 from .retrieval import retrieve
 from .safety import emergency_flag, EMERGENCY, DISCLAIMER
 from .vision import prepare_image, MAX_IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
-app = FastAPI(title='MediVision AI', version='0.2.0', docs_url='/docs')
+app = FastAPI(title='MediVision AI', version='0.3.0', docs_url='/docs')
 
 @app.middleware('http')
 async def local_only(request: Request, call_next):
@@ -35,7 +35,7 @@ class Turn(BaseModel):
 
 @app.get('/api/health')
 def health():
-    return {'status':'ok','model':llm.MODEL,'mode':'educational','storage':'session only','version':'0.2.0','cloud_configured':router.cloud_ready()}
+    return {'status':'ok','model':llm.MODEL,'mode':'educational','storage':'chat session only; opt-in local PDF library','version':'0.3.0','cloud_configured':router.cloud_ready()}
 
 def sources(notes):
     return [{'title':n['title'],'url':n['url']} for n in notes]
@@ -45,7 +45,7 @@ def models():
     return router.catalog()
 
 @app.post('/api/chat')
-async def chat(message: str = Form(...), history: str = Form('[]'), image: UploadFile | None = File(None), pdf: UploadFile | None = File(None), model: str = Form('gemma'), rag: Literal['keyword','semantic'] = Form('keyword'), cloud_consent: bool = Form(False)):
+async def chat(message: str = Form(...), history: str = Form('[]'), image: UploadFile | None = File(None), pdf: UploadFile | None = File(None), model: str = Form('gemma'), rag: Literal['keyword','semantic','library'] = Form('keyword'), cloud_consent: bool = Form(False)):
     message = message.strip()
     if not message or len(message)>4000 or len(history)>50000:
         raise HTTPException(422,'Enter a question of 1–4000 characters.')
@@ -63,10 +63,12 @@ async def chat(message: str = Form(...), history: str = Form('[]'), image: Uploa
     if model == 'kimi':
         if not cloud_consent:
             raise HTTPException(403,'Explicit cloud consent is required.')
-        if pdf is not None:
+        if pdf is not None or rag=='library':
             raise HTTPException(422,'PDF retrieval is local-only. Select a local model.')
         if not router.cloud_ready():
             raise HTTPException(503,'Configure MOONSHOT_API_KEY in .env first.')
+    if rag=='library' and pdf is not None:
+        raise HTTPException(422,'Choose either the persistent library or an attached PDF.')
     if image is not None and not router.MODELS[model][2]:
         raise HTTPException(422,'Select a vision-capable model.')
     data = None
@@ -87,7 +89,14 @@ async def chat(message: str = Form(...), history: str = Form('[]'), image: Uploa
         finally:
             await pdf.close()
     method='keyword'
-    if rag=='semantic' or uploaded:
+    if rag=='library':
+        try:
+            notes,method=await run_in_threadpool(library.search,query)
+        except Exception:
+            raise HTTPException(503,'Local library search failed. Check Ollama and the library.')
+        if not notes:
+            raise HTTPException(422,'Library has no indexed text. Ingest a public or synthetic PDF first.')
+    elif rag=='semantic' or uploaded:
         try:
             notes,method=await run_in_threadpool(semantic.retrieve_semantic,query,uploaded)
         except Exception:

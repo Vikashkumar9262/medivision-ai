@@ -39,7 +39,7 @@ def embed(texts):
     vectors=[]
     with httpx.Client(timeout=120,trust_env=False) as client:
         for start in range(0,len(texts),16):
-            r=client.post('http://127.0.0.1:11434/api/embed',json={'model':'nomic-embed-text:latest','input':texts[start:start+16]})
+            r=client.post('http://127.0.0.1:11434/api/embed',json={'model':'nomic-embed-text:latest','input':texts[start:start+16],'keep_alive':'30s'})
             r.raise_for_status()
             vectors.extend(r.json()['embeddings'])
     a=np.asarray(vectors,dtype=np.float32)

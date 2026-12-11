@@ -15,6 +15,12 @@ MODELS = {
     'kimi': ('Kimi K2.6 (cloud)', 'kimi-k2.6', True),
 }
 
+# Optional locally installed vision-capable MedGemma model. No automatic downloads.
+_medgemma = os.getenv('MEDGEMMA_OLLAMA_MODEL','').strip()
+if _medgemma:
+    MODELS['medgemma'] = ('MedGemma (local research)', _medgemma, True)
+
+
 def cloud_ready():
     key = os.getenv('MOONSHOT_API_KEY', '').strip()
     return bool(key and key not in {'your_api_key_here','your_api_key'})
