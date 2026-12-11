@@ -17,3 +17,19 @@ data/library/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+*.pt
+*.pth
+*.safetensors
+local_eval/
+
+# Local research artifacts
+models/*.pt
+models/*.pth
+models/*.safetensors
+data/demo_sample.png
+local_eval/
+data/library/
+*.pdf
+*.sqlite
+*.sqlite3
+*.db

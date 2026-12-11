@@ -13,7 +13,7 @@ from .safety import emergency_flag, EMERGENCY, DISCLAIMER
 from .vision import prepare_image, MAX_IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
-app = FastAPI(title='MediVision AI', version='0.3.0', docs_url='/docs')
+app = FastAPI(title='MediVision AI', version='0.4.0', docs_url='/docs')
 
 @app.middleware('http')
 async def local_only(request: Request, call_next):
@@ -35,17 +35,21 @@ class Turn(BaseModel):
 
 @app.get('/api/health')
 def health():
-    return {'status':'ok','model':llm.MODEL,'mode':'educational','storage':'chat session only; opt-in local PDF library','version':'0.3.0','cloud_configured':router.cloud_ready()}
+    return {'status':'ok','model':llm.MODEL,'mode':'educational','storage':'chat session only; opt-in local PDF library','version':'0.4.0','cloud_configured':router.cloud_ready()}
 
 def sources(notes):
-    return [{'title':n['title'],'url':n['url']} for n in notes]
+    return [{'title':n['title'],'url':n['url'], **({'id':n['id'],'page':n['page'],'excerpt':n['note']} if 'page' in n and 'doc_id' in n else {})} for n in notes]
 
 @app.get('/api/models')
 def models():
     return router.catalog()
 
+@app.get('/api/library')
+def library_catalog():
+    return library.list_docs()
+
 @app.post('/api/chat')
-async def chat(message: str = Form(...), history: str = Form('[]'), image: UploadFile | None = File(None), pdf: UploadFile | None = File(None), model: str = Form('gemma'), rag: Literal['keyword','semantic','library'] = Form('keyword'), cloud_consent: bool = Form(False)):
+async def chat(message: str = Form(...), history: str = Form('[]'), image: UploadFile | None = File(None), pdf: UploadFile | None = File(None), model: str = Form('gemma'), rag: Literal['keyword','semantic','library'] = Form('keyword'), cloud_consent: bool = Form(False), doc_id: str = Form('')):
     message = message.strip()
     if not message or len(message)>4000 or len(history)>50000:
         raise HTTPException(422,'Enter a question of 1–4000 characters.')
@@ -88,10 +92,12 @@ async def chat(message: str = Form(...), history: str = Form('[]'), image: Uploa
             raise HTTPException(422,str(exc))
         finally:
             await pdf.close()
+    if doc_id and (rag!='library' or len(doc_id)!=64 or any(c not in '0123456789abcdef' for c in doc_id)):
+        raise HTTPException(422,'Select a valid library document.')
     method='keyword'
     if rag=='library':
         try:
-            notes,method=await run_in_threadpool(library.search,query)
+            notes,method=await run_in_threadpool(library.search,message,doc_id=doc_id) if doc_id else await run_in_threadpool(library.search,message)
         except Exception:
             raise HTTPException(503,'Local library search failed. Check Ollama and the library.')
         if not notes:
@@ -104,7 +110,10 @@ async def chat(message: str = Form(...), history: str = Form('[]'), image: Uploa
     else:
         notes=retrieve(query)
     try:
-        answer=await run_in_threadpool(router.generate,model,message,turns,notes,data)
+        prompt = message
+        if rag=='library':
+            prompt += '\nFor this research question use only supplied library evidence. If it does not explicitly support the answer, say evidence is insufficient. Cite supplied note IDs; do not infer missing medical facts or values.'
+        answer=await run_in_threadpool(router.generate,model,prompt,turns,notes,data)
     except Exception:
         raise HTTPException(503,'Selected model unavailable or failed. Check its local installation or cloud configuration.')
     return {'answer':answer,'emergency':False,'sources':sources(notes),'disclaimer':DISCLAIMER,'model':model,'retrieval':method}

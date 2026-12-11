@@ -113,3 +113,31 @@ Use `python -m app.library delete DOCUMENT_ID` to remove a document's records. T
 Optional MedGemma: if a compatible vision-capable MedGemma model has already been installed and tested in Ollama, set `MEDGEMMA_OLLAMA_MODEL` to its exact `ollama list` name and restart the server. This exposes it in the selector; the alias does not download a model or guarantee hardware compatibility. The normal medical safety restrictions still apply. Model keep-alive is reduced to limit memory use; use one inference/indexing workload at a time. Windows GPU memory and real 2,000-page ingestion have not been benchmarked here.
 
 Test with `python -m pytest -q`. The V3 tests include mocked embeddings/LLM, SQLite resume/deletion, and actual OCR on a synthetic scanned page when Tesseract is available. FAISS is optional; the test environment used NumPy fallback. Existing V2 integration tests remain.
+
+## V4: retrieval quality and research adapters (0.4.0)
+
+Install `python -m pip install -r requirements-v4.txt`. Keep the existing `data/library/` directory and `.env`; this upgrade does not modify their contents. The previous SQLite schema is reused. Back up the library while indexing and server processes are stopped. Existing vectors are not re-embedded. New ingestion prefers sentence/word boundaries with 150-character overlap, and normalizes common ligatures without changing hard hyphens or superscript units. Older stored chunks get limited display/ranking normalization, not a full re-extraction.
+
+Select **Persistent library (local only)** to see a read-only library panel and a completed-book filter. Ingestion/deletion remain CLI operations. The new ranking pipeline retrieves up to 24 semantic and 24 lexical candidates, fuses ranks, boosts lexical overlap, optionally reranks using a locally installed neural model, then deduplicates by document/page and includes up to 1,800 characters of nearby same-page evidence. This is a heuristic, not a guarantee of improved relevance. Excerpts are visible in the response for comparison with the source. PDF page numbers are file-page numbers, not printed book page labels. Library chat adds an evidence-only instruction, not an independently verified hallucination guard. Use only public/synthetic material; never rely on it for drug dosing, diagnosis or treatment.
+
+```powershell
+python -m app.library search "Mechanism of action of propofol" --doc-id DOCUMENT_ID --limit 4
+python -m pytest -q -rs
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+### Optional neural reranker
+
+On a machine with sufficient free memory, install `requirements-reranker.txt` and set `MEDIVISION_RERANKER_PATH` in `.env` to an existing trusted local Sentence Transformers cross-encoder directory (not a remote repository ID). No model is downloaded automatically. The reranker runs on CPU, batch size 2, and is disabled by default. It has not been live-tested with a neural checkpoint in this release. Remove the setting and restart if memory is tight. MedGemma uses the existing V3 optional `MEDGEMMA_OLLAMA_MODEL` configuration; no model weights are included.
+
+### Retrieval evaluation
+
+Create a local JSON file with a list of objects, each having `query`, `doc_id` and `relevant_pages` (list of human-verified one-based PDF file pages). Run `python -m app.evaluate path/to/labels.json --k 4` for Precision@K, Recall@K, reciprocal rank and NDCG. Use multiple independently labeled questions to compare V3 and V4; metrics do not establish clinical accuracy. No real textbook labels are bundled.
+
+### Optional PyTorch research adapter
+
+`python -m pip install -r requirements-imaging.txt` installs the optional PyTorch dependency. `app/imaging.py` supplies a small example CNN architecture and CLI for loading your own trusted, compatible `state_dict` checkpoint with `weights_only=True` on CPU. Train it separately on public research data using RGB 224x224 pixels scaled to [0,1]. Do not use random weights as a diagnostic tool. Run `python -m app.imaging models/my_checkpoint.pt path/to/public_sample.png --classes 2`. The result contains numeric class scores only, not calibrated probabilities of disease. No trained TB or MRI model, clinical imaging UI, or segmentation implementation is bundled. Stop Ollama workloads when training or evaluating on a low-memory laptop. The optional PyTorch test skips if torch is not installed.
+
+### Verification and limitations
+
+The V4 suite uses mocked embeddings and LLM responses, synthetic SQLite data, an optional real Tesseract OCR test and a synthetic PyTorch checkpoint smoke test. The local build passed 38 tests with PyTorch and Tesseract available; FAISS was not installed in the build environment, so NumPy fallback was exercised. Live Windows FAISS, neural reranking, MedGemma, and clinical evaluation remain unverified. Chapter summarization and full browser ingestion/deletion are future work. Do not publish copyrighted book text, databases, model weights, `.env` or patient information to GitHub.

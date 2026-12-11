@@ -11,7 +11,9 @@ from contextlib import closing
 from pathlib import Path
 
 import numpy as np
-from . import semantic
+from dotenv import load_dotenv
+load_dotenv()
+from . import semantic, ranking
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / 'data' / 'library' / 'library.sqlite3'
@@ -57,10 +59,24 @@ def digest(path):
 
 
 def chunk(text):
-    text = ' '.join(text.split())
+    text = ranking.normalize(text)
     if len(text) > 500000:
         raise ValueError('Page text exceeds processing limit.')
-    return [text[i:i+800] for i in range(0,len(text),650) if text[i:i+800].strip()]
+    parts=[]; start=0
+    while start<len(text):
+        end=min(start+800,len(text))
+        if end<len(text):
+            # Prefer a sentence boundary, then a word boundary, near the cap.
+            segment=text[start+600:end]
+            boundaries=list(re.finditer(r'[.!?]\s',segment))
+            if boundaries: end=start+600+boundaries[-1].end()
+            else:
+                space=segment.rfind(' ')
+                if space>=0: end=start+600+space+1
+        parts.append(text[start:end])
+        if end==len(text): break
+        start=end-150
+    return parts
 
 
 def ocr_page(pdf, i):
@@ -149,7 +165,7 @@ def delete(doc_id):
         return bool(con.execute('DELETE FROM docs WHERE id=?',(doc_id,)).rowcount)
 
 
-def search(query, limit=4):
+def search(query, limit=4, doc_id=None):
     """Fuse ranks from normalized cosine and FTS5 BM25, completed docs only.
     Stream vector blocks to avoid holding the whole index in RAM. FAISS when present.
     """
@@ -157,13 +173,18 @@ def search(query, limit=4):
         import faiss
     except ImportError:
         faiss = None
+    if not 1 <= limit <= 20:
+        raise ValueError('limit must be 1–20')
+    query = ranking.normalize(query)
     q = semantic.embed(['search_query: '+query])
     if q.shape != (1,DIM):
         raise ValueError('Unexpected query embedding dimension.')
     top = []
     with closing(connect()) as con:
         con.execute('BEGIN')
-        cursor = con.execute('SELECT c.id,c.vector FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.next_page=d.pages')
+        scope = ' AND d.id=?' if doc_id else ''
+        params = (doc_id,) if doc_id else ()
+        cursor = con.execute('SELECT c.id,c.vector FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.next_page=d.pages'+scope, params)
         while True:
             rows = cursor.fetchmany(512)
             if not rows:
@@ -172,27 +193,41 @@ def search(query, limit=4):
             if faiss is not None:
                 index = faiss.IndexFlatIP(DIM)
                 index.add(arr)
-                scores, ids = index.search(q,min(15,len(rows)))
+                scores, ids = index.search(q,min(24,len(rows)))
                 hits = [(float(s),rows[int(i)]['id']) for s,i in zip(scores[0],ids[0]) if i>=0]
             else:
                 scores = arr @ q[0]
-                hits = [(float(scores[i]),rows[int(i)]['id']) for i in np.argsort(-scores)[:15]]
-            top = sorted(top+hits,reverse=True)[:15]
+                hits = [(float(scores[i]),rows[int(i)]['id']) for i in np.argsort(-scores)[:24]]
+            top = sorted(top+hits,reverse=True)[:24]
         if not top:
             return [], 'library empty'
         ranks = {i:1/(60+r) for r,(_,i) in enumerate(top,1)}
-        words = list(dict.fromkeys(re.findall(r'[^\W_]+',query.casefold())))[:32]
+        words = list(dict.fromkeys(ranking.terms(query)))[:32]
         if words:
             expr = ' OR '.join('"'+w+'"' for w in words)
             lexical = con.execute('''SELECT terms.rowid FROM terms JOIN chunks c ON c.id=terms.rowid
-                JOIN docs d ON d.id=c.doc WHERE terms MATCH ? AND d.next_page=d.pages ORDER BY bm25(terms) LIMIT 15''',(expr,))
+                JOIN docs d ON d.id=c.doc WHERE terms MATCH ? AND d.next_page=d.pages'''+scope+' ORDER BY bm25(terms) LIMIT 24',(expr,*params))
             for r,row in enumerate(lexical,1):
                 i=row[0]; ranks[i]=ranks.get(i,0)+1/(60+r)
-        notes=[]
-        for i in sorted(ranks,key=ranks.get,reverse=True)[:limit]:
+        candidates=[]
+        for i in sorted(ranks,key=ranks.get,reverse=True):
             row=con.execute('SELECT c.*,d.title FROM chunks c JOIN docs d ON d.id=c.doc WHERE c.id=?',(i,)).fetchone()
-            notes.append({'id':f'library-{i}','title':f"{row['title']}, page {row['page']}",'url':None,'note':row['text']})
-    return notes, 'library hybrid BM25 + '+('FAISS' if faiss is not None else 'NumPy')
+            candidates.append({'id':f'library-{i}','chunk_id':i,'doc_id':row['doc'],'page':row['page'],
+                'title':f"{row['title']}, page {row['page']}",'url':None,'note':ranking.normalize(row['text']),'rrf':ranks[i]})
+        candidates=ranking.rerank(query,candidates)
+        candidates, neural=ranking.optional_neural(query,candidates[:24])
+        notes=[]; seen=set()
+        for n in candidates:
+            key=(n['doc_id'],n['page'])
+            if key in seen: continue
+            seen.add(key)
+            # Neighboring chunks on the same page, never another document/page.
+            neighbors=con.execute('SELECT id,text FROM chunks WHERE doc=? AND page=? ORDER BY id',(n['doc_id'],n['page'])).fetchall()
+            ix=next(j for j,r in enumerate(neighbors) if r['id']==n['chunk_id'])
+            n['note']='\n'.join(ranking.normalize(r['text']) for r in neighbors[max(0,ix-1):ix+2])[:1800]
+            notes.append(n)
+            if len(notes)>=limit: break
+    return notes, 'library hybrid BM25 + '+('FAISS' if faiss is not None else 'NumPy')+' + '+('neural rerank' if neural else 'lexical rerank')
 
 
 def main():
@@ -201,14 +236,14 @@ def main():
     add=sub.add_parser('ingest');add.add_argument('path');add.add_argument('--no-ocr',action='store_true')
     sub.add_parser('list')
     rem=sub.add_parser('delete');rem.add_argument('id')
-    find=sub.add_parser('search');find.add_argument('query')
+    find=sub.add_parser('search');find.add_argument('query');find.add_argument('--doc-id');find.add_argument('--limit',type=int,default=4)
     args=p.parse_args()
     if args.command=='ingest': print('Document ID:',ingest(args.path,allow_ocr=not args.no_ocr))
     elif args.command=='list':
         for d in list_docs(): print(d)
     elif args.command=='delete': print('Deleted' if delete(args.id) else 'Not found')
     else:
-        notes,method=search(args.query); print(method)
+        notes,method=search(args.query,args.limit,args.doc_id); print(method)
         for n in notes: print(n['title'],n['note'])
 
 if __name__=='__main__': main()

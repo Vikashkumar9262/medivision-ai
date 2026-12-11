@@ -1,0 +1,2 @@
+# Optional CPU experimentation. Use official PyTorch installation guidance for CUDA.
+torch>=2.6,<3
