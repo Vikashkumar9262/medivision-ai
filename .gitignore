@@ -33,3 +33,40 @@ data/library/
 *.sqlite
 *.sqlite3
 *.db
+
+# V5 local workspace
+data/workspace/
+
+# Credentials and environment
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Medical knowledge and conversation data
+data/library/
+data/workspace/
+*.pdf
+*.sqlite
+*.sqlite3
+*.db
+
+# Model checkpoints
+*.pt
+*.pth
+*.safetensors
+*.onnx
+
+# Local evaluation artifacts
+local_eval/
+data/demo_sample.png
+
+# IDE files
+.vscode/
+.idea/
